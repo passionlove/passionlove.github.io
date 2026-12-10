@@ -1,0 +1,57 @@
+{
+  "id": "/devkit/",
+  "name": "DevKit · 开发者工具箱",
+  "short_name": "DevKit",
+  "description": "离线可用的开发者工具箱：JSON、Base64、URL、时间戳、UUID、哈希、颜色、正则、文本、JWT、进制转换。纯前端，数据不离开设备。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "/devkit/?source=pwa",
+  "scope": "/devkit/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui", "browser"],
+  "orientation": "any",
+  "background_color": "#0f1117",
+  "theme_color": "#0f1117",
+  "categories": ["developer", "utilities", "productivity"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/devkit/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/devkit/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/devkit/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "JSON 格式化",
+      "short_name": "JSON",
+      "url": "/devkit/?tool=json",
+      "icons": [{ "src": "/devkit/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "时间戳转换",
+      "short_name": "时间戳",
+      "url": "/devkit/?tool=time",
+      "icons": [{ "src": "/devkit/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Base64 编解码",
+      "short_name": "Base64",
+      "url": "/devkit/?tool=base64",
+      "icons": [{ "src": "/devkit/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

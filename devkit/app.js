@@ -2231,7 +2231,7 @@
             DevKit 是一个可安装的 PWA：断网也能用，数据不上传。<br>
             技术栈：原生 HTML / CSS / JavaScript + Service Worker，无框架、无构建步骤。<br>
             仓库：<a href="https://github.com/passionlove/passionlove.github.io" target="_blank" rel="noopener">GitHub</a>
-            · 站点：<a href="/writer/">墨境写作</a>
+            · 站点：<a href="/">篮球记分</a> · <a href="/writer/">墨境写作</a>
           </p>
         </div>`;
 

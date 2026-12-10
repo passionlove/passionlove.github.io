@@ -1,22 +1,34 @@
-/* DevKit Service Worker
+/* 站点 Service Worker（篮球记分牌 + DevKit + 墨境）
  * - 导航请求：network-first，离线回退到缓存的 index.html
  * - 静态资源：stale-while-revalidate
  * 更新策略：不自动 skipWaiting，由页面提示用户后 postMessage 切换。
  */
 
-const VERSION = 'v4';
-const CACHE = `devkit-${VERSION}`;
+const VERSION = 'v6';
+const CACHE = `agiwork-${VERSION}`;
 
 const PRECACHE = [
+  // 篮球记分牌（站点根）
   '/',
   '/index.html',
-  '/app.css',
-  '/app.js',
+  '/scoreboard.css',
+  '/scoreboard.js',
   '/manifest.webmanifest',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/apple-touch-icon-180.png',
-  '/icons/favicon-32.png',
+  '/icons/basketball-192.png',
+  '/icons/basketball-512.png',
+  '/icons/basketball-apple-180.png',
+  '/icons/basketball-favicon-32.png',
+  // DevKit 开发者工具箱
+  '/devkit/',
+  '/devkit/index.html',
+  '/devkit/app.css',
+  '/devkit/app.js',
+  '/devkit/manifest.webmanifest',
+  '/devkit/icons/icon-192.png',
+  '/devkit/icons/icon-512.png',
+  '/devkit/icons/apple-touch-icon-180.png',
+  '/devkit/icons/favicon-32.png',
+  // 墨境写作
   '/writer/index.html',
 ];
 
@@ -58,7 +70,12 @@ self.addEventListener('fetch', event => {
         })
         .catch(async () => {
           const cached = await caches.match(request, { ignoreSearch: true });
-          return cached || caches.match('/index.html') || Response.error();
+          if (cached) return cached;
+          // 回退到对应子应用的入口页，避免 /devkit/ 离线时被灌成篮球首页
+          const fallback = url.pathname.startsWith('/devkit') ? '/devkit/index.html'
+            : url.pathname.startsWith('/writer') ? '/writer/index.html'
+            : '/index.html';
+          return (await caches.match(fallback)) || Response.error();
         })
     );
     return;

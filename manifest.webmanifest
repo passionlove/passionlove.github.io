@@ -1,57 +1,22 @@
 {
   "id": "/",
-  "name": "DevKit · 开发者工具箱",
-  "short_name": "DevKit",
-  "description": "离线可用的开发者工具箱：JSON、Base64、URL、时间戳、UUID、哈希、颜色、正则、文本、JWT、进制转换。纯前端，数据不离开设备。",
+  "name": "篮球记分牌 · Baller",
+  "short_name": "记分牌",
+  "description": "篮球比赛记分与技术统计：比分、比赛时钟、24 秒、犯规类型、暂停、球员上场时间，可全屏投射大屏。离线可用。",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",
-  "display_override": ["standalone", "minimal-ui", "browser"],
+  "display_override": ["fullscreen", "standalone", "minimal-ui", "browser"],
   "orientation": "any",
-  "background_color": "#0f1117",
-  "theme_color": "#0f1117",
-  "categories": ["developer", "utilities", "productivity"],
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "categories": ["sports", "utilities", "productivity"],
   "prefer_related_applications": false,
   "icons": [
-    {
-      "src": "/icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/icon-maskable-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
-    }
-  ],
-  "shortcuts": [
-    {
-      "name": "JSON 格式化",
-      "short_name": "JSON",
-      "url": "/?tool=json",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "时间戳转换",
-      "short_name": "时间戳",
-      "url": "/?tool=time",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "Base64 编解码",
-      "short_name": "Base64",
-      "url": "/?tool=base64",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
-    }
+    { "src": "/icons/basketball-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/basketball-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/basketball-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
