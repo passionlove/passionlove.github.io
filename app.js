@@ -683,6 +683,7 @@
         }
       });
       input.addEventListener('input', debounce(() => { if (input.value.trim()) run(); }, 400));
+      if (input.value.trim()) run();
     },
   };
 
@@ -826,6 +827,7 @@
       });
       input.addEventListener('input', debounce(run, 250));
       picker.addEventListener('input', () => { input.value = picker.value; run(); });
+      if (input.value.trim()) run();
     },
   };
 
