@@ -45,23 +45,24 @@
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
   }
 
+  async function writeClipboard(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch { return false; }
+  }
+
   async function copyText(text) {
     if (!text) return toast('没有内容可复制', 'err');
-    try {
-      await navigator.clipboard.writeText(text);
-      toast('已复制到剪贴板', 'ok');
-    } catch {
-      // 退化方案：旧浏览器 / 非安全上下文
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); toast('已复制到剪贴板', 'ok'); }
-      catch { toast('复制失败', 'err'); }
-      ta.remove();
-    }
+    if (await writeClipboard(text)) return toast('已复制到剪贴板', 'ok');
+    // 退化方案：旧浏览器 / 非安全上下文
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast('已复制到剪贴板', 'ok'); }
+    catch { toast('复制失败', 'err'); }
+    ta.remove();
   }
 
   function toast(message, type = '', action = null) {
@@ -1252,6 +1253,926 @@
   };
 
   /* ============================================================
+   * 工具 12 — 密码生成与管理
+   * ============================================================ */
+
+  const VAULT_STORE_KEY = 'devkit.vault';
+  const VAULT_ITERATIONS = 310000;   // OWASP 2023 建议值（PBKDF2-SHA256）
+  const AUTO_CLEAR_MS = 20000;       // 复制密码后清空剪贴板的延迟
+
+  const bytesToB64 = buf => {
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s);
+  };
+  const b64ToBytes = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+
+  async function deriveVaultKey(master, salt, iterations = VAULT_ITERATIONS) {
+    const baseKey = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(master), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+      baseKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+
+  async function encryptVault(key, plaintext) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
+    return { iv: bytesToB64(iv), ct: bytesToB64(ct) };
+  }
+
+  async function decryptVault(key, ivB64, ctB64) {
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: b64ToBytes(ivB64) }, key, b64ToBytes(ctB64));
+    return new TextDecoder().decode(pt);
+  }
+
+  /* --- 密码强度评估（zxcvbn-lite：熵 + 常见模式惩罚）--- */
+
+  const COMMON_PATTERNS = [
+    'password', '123456', '123456789', 'qwerty', '111111', '123123', 'abc123',
+    'admin', 'letmein', 'welcome', 'monkey', 'dragon', 'iloveyou', '000000',
+    '666666', '888888', 'woaini', '5201314', 'p@ssw0rd', 'passw0rd', 'qwertyuiop',
+  ];
+
+  function estimateStrength(pw) {
+    if (!pw) return { bits: 0, score: 0, label: '空' };
+    let pool = 0;
+    if (/[a-z]/.test(pw)) pool += 26;
+    if (/[A-Z]/.test(pw)) pool += 26;
+    if (/[0-9]/.test(pw)) pool += 10;
+    if (/[^A-Za-z0-9]/.test(pw)) pool += 33;
+
+    let bits = pw.length * Math.log2(pool || 1);
+    const lower = pw.toLowerCase();
+    if (COMMON_PATTERNS.some(p => lower.includes(p))) bits = Math.min(bits, 18);
+
+    const repeats = pw.length - new Set(pw).size;
+    bits -= repeats * 2;
+
+    if (/(?:0123|1234|2345|3456|4567|5678|6789|abcd|bcde|cdef|qwer|asdf|zxcv)/i.test(pw)) bits -= 12;
+
+    bits = Math.max(0, Math.min(bits, 200));
+    const rounded = Math.round(bits);
+    const score = rounded < 28 ? 0 : rounded < 40 ? 1 : rounded < 60 ? 2 : rounded < 80 ? 3 : 4;
+    return { bits: rounded, score, label: ['很弱', '弱', '中等', '强', '很强'][score] };
+  }
+
+  /* --- 生成器 --- */
+
+  const CHARSETS = {
+    lower: 'abcdefghijklmnopqrstuvwxyz',
+    upper: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    digits: '0123456789',
+    symbols: '!@#$%^&*()-_=+[]{};:,.?/',
+  };
+  const AMBIGUOUS = new Set('Il1O0o|`\'"');
+
+  // 无取模偏差的随机整数
+  function randomInt(max) {
+    const limit = Math.floor(0x100000000 / max) * max;
+    const buf = new Uint32Array(1);
+    let v;
+    do { crypto.getRandomValues(buf); v = buf[0]; } while (v >= limit);
+    return v % max;
+  }
+
+  const randomPick = str => str[randomInt(str.length)];
+
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  // 256 个短词，每个词 8 bit 熵
+  const WORDS = ('acorn amber anchor apple apron archer arrow aspen atlas autumn badge bamboo banana barrel basket beacon beetle bison blanket blossom bolt bonus border bottle boulder branch breeze bridge bronze brook bubble bucket buffet bundle butter cabin cactus camera candle canvas canyon carbon cargo carpet castle cedar cello chalk charm cherry chess chimney cider cinema circle citrus clarity cliff cloak cloud clover cobalt cocoa comet compass copper coral cosmos cotton cove crane crater crimson crystal cube cumin curl cypress dawn delta denim desert dial diamond diesel dolphin domain domino donut dove drift drum dune dusk eagle easel echo eclipse ember emerald engine envoy ether falcon fable feather fence fern ferry fiber field finch flame flint flora foam forest forge fossil fountain fox frost galaxy garden garnet gecko ginger glacier glade glass gleam globe glove granite grape gravel grove guitar harbor hazel helix heron hickory hollow honey horizon hotel hound iceberg igloo indigo ink inlet iris iron island ivory ivy jacket jade jaguar jasmine jasper jelly jewel jigsaw journey judge jungle juniper kayak kettle keystone kite koala ladder lagoon lantern larch laser latch lattice lava leaf ledge lemon lens lever lilac lily linen lion lizard lobby locket lotus lunar lynx magnet mango mantle maple marble marin meadow melody mica midnight mill mint mirror mist mole moon moss mountain murky nectar needle nickel nimbus noble north nugget oak oasis obsidian ocean ocher olive onyx opal orbit orchid otter owl pace paddle page palm panda paper parrot path pebble pelican pepper petal piano pier pine plank plasma plum plume pocket polar pond poppy portal prairie prism pulse quartz quill quiver rabbit radar raft rainbow raven reef relay relic ribbon ridge river robe rocket rose rover ruby ruffle saddle saffron sage sail salmon sand sapphire scarlet scout sedan shade shell shore signal silk silver sketch slate sleet slip slope solar sparrow sphere spice spiral spring spruce squid star steel stone storm summit sunset surf swan swift syrup tablet talon tapestry teak tempo thistle thunder tide timber topaz torch trail tulip tundra turtle twig umber umber unity urban valley vapor velvet vertex vessel violet vista vivid walnut wave whale wheat willow window winter wisp wolf wren yarn yarrow yellow zephyr zinc zone').split(' ');
+
+  // 解析法算熵：长度 × log2(字符池大小)
+  function entropyOfCharset(opts) {
+    const pool = charsetPool(opts);
+    if (!pool.length) return 0;
+    return opts.length * Math.log2(pool.length);
+  }
+
+  function charsetPool(opts) {
+    const { lower, upper, digits, symbols, noAmbiguous } = opts;
+    let sets = [];
+    if (lower) sets.push(CHARSETS.lower);
+    if (upper) sets.push(CHARSETS.upper);
+    if (digits) sets.push(CHARSETS.digits);
+    if (symbols) sets.push(CHARSETS.symbols);
+    if (!sets.length) sets = [CHARSETS.lower];
+    if (noAmbiguous) {
+      sets = sets.map(x => [...x].filter(c => !AMBIGUOUS.has(c)).join('')).filter(Boolean);
+      if (!sets.length) sets = [[...CHARSETS.lower].filter(c => !AMBIGUOUS.has(c)).join('')];
+    }
+    return sets.join('');
+  }
+
+  function generateChars(opts) {
+    const { length, upper, lower, digits, symbols, noAmbiguous, requireEach } = opts;
+    let sets = [];
+    if (lower) sets.push(CHARSETS.lower);
+    if (upper) sets.push(CHARSETS.upper);
+    if (digits) sets.push(CHARSETS.digits);
+    if (symbols) sets.push(CHARSETS.symbols);
+    if (!sets.length) sets = [CHARSETS.lower];
+
+    if (noAmbiguous) {
+      sets = sets.map(s => [...s].filter(c => !AMBIGUOUS.has(c)).join('')).filter(Boolean);
+      if (!sets.length) sets = [...CHARSETS.lower].filter(c => !AMBIGUOUS.has(c));
+    }
+
+    const pool = sets.join('');
+    const chars = [];
+
+    if (requireEach) sets.forEach(set => chars.push(randomPick(set)));
+    while (chars.length < length) chars.push(randomPick(pool));
+
+    return shuffle(chars.slice(0, Math.max(length, chars.length))).join('').slice(0, length);
+  }
+
+  function generatePassphrase(opts) {
+    const { words, separator } = opts;
+    const picked = Array.from({ length: words }, () => WORDS[randomInt(WORDS.length)]);
+    if (opts.capitalize) picked[0] = picked[0][0].toUpperCase() + picked[0].slice(1);
+    if (opts.addNumber) {
+      const idx = randomInt(picked.length);
+      picked[idx] += String(randomInt(100));
+    }
+    return picked.join(separator);
+  }
+
+  /* --- 工具定义 --- */
+
+  const passwordTool = {
+    id: 'password',
+    name: '密码生成',
+    sub: '强密码 / 加密密码库',
+    glyph: '🔑',
+    mount(root) {
+      const state = {
+        tab: 'gen',
+        key: null,
+        vault: null,
+        meta: store.get(VAULT_STORE_KEY, null),
+        editing: null,
+        revealed: new Set(),
+        query: '',
+        lastPassword: '',
+        autoLockMs: 5 * 60 * 1000,
+        idleTimer: null,
+        pendingImport: null,
+      };
+
+      root.innerHTML = `
+        <div class="page-head">
+          <h1>密码生成与管理</h1>
+          <p>生成强随机密码，或用主密码加密保存密码库 —— 全部在本机运算，不上传任何数据</p>
+        </div>
+        <div class="tabs">
+          <button class="tab active" data-tab="gen">生成器</button>
+          <button class="tab" data-tab="vault">密码库<span class="tab-badge" data-count hidden></span></button>
+        </div>
+        <div data-pane="gen"></div>
+        <div data-pane="vault" hidden></div>`;
+
+      const paneGen = $('[data-pane="gen"]', root);
+      const paneVault = $('[data-pane="vault"]', root);
+      const countBadge = $('[data-count]', root);
+
+      /* ---------- 空闲自动锁定 ---------- */
+
+      const resetIdle = () => {
+        clearTimeout(state.idleTimer);
+        if (!state.key || !state.autoLockMs) return;
+        state.idleTimer = setTimeout(() => {
+          lockVault();
+          toast('密码库已自动锁定', '');
+        }, state.autoLockMs);
+      };
+
+      const onActivity = () => resetIdle();
+      root.addEventListener('pointerdown', onActivity);
+      root.addEventListener('keydown', onActivity);
+
+      /* ---------- 界面切换 ---------- */
+
+      function switchTab(tab) {
+        state.tab = tab;
+        $$('.tab', root).forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+        paneGen.hidden = tab !== 'gen';
+        paneVault.hidden = tab !== 'vault';
+        if (tab === 'vault') renderVault();
+      }
+
+      function updateBadge() {
+        const n = state.vault?.entries.length || 0;
+        countBadge.hidden = !(state.key && n);
+        countBadge.textContent = n ? String(n) : '';
+      }
+
+      /* ---------- 生成器 ---------- */
+
+      paneGen.innerHTML = `
+        <div class="panel">
+          <div class="pw-out" data-pw aria-live="polite">点「生成」创建密码</div>
+          <div class="strength" data-strength hidden>
+            <div class="strength-bars" data-bars></div>
+            <div class="strength-text" data-strength-text></div>
+          </div>
+          <div class="row">
+            <button class="btn primary" data-act="gen">生成</button>
+            <button class="btn" data-act="copy">复制</button>
+            <button class="btn ghost" data-act="save">存入密码库</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>选项</h2><p>密码长度越长、字符集越多，熵越高</p></div>
+          <div class="row" style="margin-top:0">
+            <label class="check"><input type="radio" name="pwmode" value="chars" checked> 随机字符</label>
+            <label class="check"><input type="radio" name="pwmode" value="words"> 易记短语</label>
+          </div>
+
+          <div data-mode="chars">
+            <label class="field">
+              <span>长度：<b data-len-label>20</b></span>
+              <input type="range" min="8" max="64" value="20" data-len>
+            </label>
+            <div class="row">
+              <label class="check"><input type="checkbox" data-opt="lower" checked> 小写 a-z</label>
+              <label class="check"><input type="checkbox" data-opt="upper" checked> 大写 A-Z</label>
+              <label class="check"><input type="checkbox" data-opt="digits" checked> 数字 0-9</label>
+              <label class="check"><input type="checkbox" data-opt="symbols" checked> 符号 !@#$</label>
+            </div>
+            <div class="row">
+              <label class="check"><input type="checkbox" data-opt="noAmbiguous"> 排除易混淆 Il1O0o</label>
+              <label class="check"><input type="checkbox" data-opt="requireEach" checked> 每类至少一个</label>
+            </div>
+          </div>
+
+          <div data-mode="words" hidden>
+            <label class="field">
+              <span>词数：<b data-words-label>5</b></span>
+              <input type="range" min="3" max="10" value="5" data-words>
+            </label>
+            <div class="row">
+              <label class="field" style="max-width:130px;margin:0">
+                <span>分隔符</span>
+                <input class="code" data-sep value="-" maxlength="3">
+              </label>
+              <label class="check"><input type="checkbox" data-opt="capitalize"> 首词大写</label>
+              <label class="check"><input type="checkbox" data-opt="addNumber" checked> 随机加数字</label>
+            </div>
+          </div>
+
+          <p class="hint">使用 <code>crypto.getRandomValues</code> 生成，带取模偏差消除。</p>
+        </div>`;
+
+      const pwOut = $('[data-pw]', paneGen);
+      const strengthBox = $('[data-strength]', paneGen);
+      const bars = $('[data-bars]', paneGen);
+      const strengthText = $('[data-strength-text]', paneGen);
+      const lenInput = $('[data-len]', paneGen);
+      const lenLabel = $('[data-len-label]', paneGen);
+      const wordsInput = $('[data-words]', paneGen);
+      const wordsLabel = $('[data-words-label]', paneGen);
+      const sepInput = $('[data-sep]', paneGen);
+
+      bars.innerHTML = '<i></i><i></i><i></i><i></i>';
+
+      const mode = () => $('input[name="pwmode"]:checked', paneGen).value;
+      const opt = name => $(`[data-opt="${name}"]`, paneGen)?.checked;
+
+      const scoreOfBits = bits => (bits < 28 ? 0 : bits < 40 ? 1 : bits < 60 ? 2 : bits < 80 ? 3 : 4);
+      const labelOfScore = score => ['很弱', '弱', '中等', '强', '很强'][score];
+
+      function setStrength(pw, bits) {
+        // 生成出来的密码用解析法算熵（短语按词库大小计），手输的才用启发式估算
+        const b = typeof bits === 'number' ? Math.round(bits) : estimateStrength(pw).bits;
+        const score = scoreOfBits(b);
+        strengthBox.hidden = false;
+        $$('i', bars).forEach((bar, i) => {
+          bar.className = i < Math.max(1, score + 1) ? `on s${score}` : '';
+        });
+        strengthText.textContent = `${labelOfScore(score)} · 约 ${b} bit 熵`;
+      }
+
+      function generate() {
+        const isWords = mode() === 'words';
+        let pw, bits;
+
+        if (isWords) {
+          const words = Number(wordsInput.value);
+          // 256 个词 = 8 bit/词；追加数字再 +log2(100)
+          bits = words * 8 + (opt('addNumber') ? Math.log2(100) : 0);
+          pw = generatePassphrase({
+            words,
+            separator: sepInput.value,
+            capitalize: opt('capitalize'),
+            addNumber: opt('addNumber'),
+            wordCount: WORDS.length,
+          });
+        } else {
+          const length = Number(lenInput.value);
+          bits = entropyOfCharset({
+            length,
+            lower: opt('lower'), upper: opt('upper'),
+            digits: opt('digits'), symbols: opt('symbols'),
+            noAmbiguous: opt('noAmbiguous'),
+          });
+          pw = generateChars({
+            length,
+            lower: opt('lower'), upper: opt('upper'),
+            digits: opt('digits'), symbols: opt('symbols'),
+            noAmbiguous: opt('noAmbiguous'),
+            requireEach: opt('requireEach'),
+          });
+        }
+
+        state.lastPassword = pw;
+        pwOut.textContent = pw;
+        pwOut.classList.add('filled');
+        setStrength(pw, bits);
+        resetIdle();
+      }
+
+      function copySecret(text, label = '密码') {
+        if (!text) return toast('还没有可复制的内容', 'err');
+        writeClipboard(text).then(ok => {
+          if (!ok) return toast('复制失败', 'err');
+          toast(`${label}已复制，${AUTO_CLEAR_MS / 1000} 秒后自动清空剪贴板`, 'ok');
+          setTimeout(async () => {
+            try {
+              const current = await navigator.clipboard.readText();
+              if (current === text) await navigator.clipboard.writeText('');
+            } catch { /* 没权限就跳过，不强行覆盖用户剪贴板 */ }
+          }, AUTO_CLEAR_MS);
+        });
+      }
+
+      paneGen.addEventListener('click', e => {
+        const act = e.target.closest('[data-act]')?.dataset.act;
+        if (act === 'gen') generate();
+        else if (act === 'copy') copySecret(state.lastPassword);
+        else if (act === 'save') {
+          if (!state.key) {
+            toast('请先在「密码库」里解锁或创建密码库', 'err');
+            switchTab('vault');
+            return;
+          }
+          if (!state.lastPassword) return toast('请先生成一个密码', 'err');
+          state.editing = { id: '', title: '', username: '', password: state.lastPassword, url: '', note: '' };
+          switchTab('vault');
+          renderVault();
+        }
+      });
+
+      paneGen.addEventListener('input', e => {
+        if (e.target === lenInput) lenLabel.textContent = lenInput.value;
+        if (e.target === wordsInput) wordsLabel.textContent = wordsInput.value;
+      });
+
+      paneGen.addEventListener('change', e => {
+        if (e.target.name === 'pwmode') {
+          const isWords = mode() === 'words';
+          $('[data-mode="chars"]', paneGen).hidden = isWords;
+          $('[data-mode="words"]', paneGen).hidden = !isWords;
+          generate();
+        }
+      });
+
+      $$('.tab', root).forEach(tab =>
+        tab.addEventListener('click', () => switchTab(tab.dataset.tab)));
+
+      /* ---------- 密码库 ---------- */
+
+      const emptyVault = () => ({ v: 1, salt: '', entries: [], hint: '', createdAt: Date.now() });
+
+      async function persist() {
+        const { iv, ct } = await encryptVault(state.key, JSON.stringify({
+          entries: state.vault.entries,
+          hint: state.vault.hint,
+          createdAt: state.vault.createdAt,
+        }));
+        const record = {
+          v: 1,
+          salt: state.vault.salt,
+          iter: VAULT_ITERATIONS,
+          iv, ct,
+          updated: Date.now(),
+        };
+        store.set(VAULT_STORE_KEY, record);
+        state.meta = record;
+        updateBadge();
+      }
+
+      function lockVault() {
+        state.key = null;
+        state.vault = null;
+        state.editing = null;
+        state.revealed.clear();
+        clearTimeout(state.idleTimer);
+        updateBadge();
+        if (state.tab === 'vault') renderVault();
+      }
+
+      async function createVault(master, hint, iterations) {
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const key = await deriveVaultKey(master, salt, iterations);
+        state.key = key;
+        state.saltBytes = salt;
+        state.vault = {
+          ...emptyVault(),
+          salt: bytesToB64(salt),
+          hint,
+          createdAt: Date.now(),
+        };
+        await persist();
+        resetIdle();
+      }
+
+      async function unlockVault(master) {
+        const meta = state.meta;
+        const key = await deriveVaultKey(master, b64ToBytes(meta.salt), meta.iter || VAULT_ITERATIONS);
+        const json = await decryptVault(key, meta.iv, meta.ct);   // 错误主密码在此抛出
+        const data = JSON.parse(json);
+        state.key = key;
+        state.vault = {
+          ...emptyVault(),
+          salt: meta.salt,
+          entries: Array.isArray(data.entries) ? data.entries : [],
+          hint: data.hint || '',
+          createdAt: data.createdAt || Date.now(),
+        };
+        resetIdle();
+      }
+
+      const strengthLabel = pw => {
+        const s = estimateStrength(pw);
+        return { cls: `s${s.score}`, text: `${s.label} · ${s.bits} bit` };
+      };
+
+      function renderVault() {
+        if (!state.meta) return renderSetup();
+        if (!state.key) return renderUnlock();
+        return renderUnlocked();
+      }
+
+      /* ---- 首次创建 ---- */
+
+      function renderSetup() {
+        paneVault.innerHTML = `
+          <div class="panel">
+            <div class="panel-head"><h2>创建密码库</h2><p>设置一个主密码，用它加密整库条目</p></div>
+            <label class="field">
+              <span>主密码</span>
+              <input class="code" type="password" data-master autocomplete="new-password" spellcheck="false">
+            </label>
+            <div class="strength" data-mstrength hidden>
+              <div class="strength-bars" data-mbars><i></i><i></i><i></i><i></i></div>
+              <div class="strength-text" data-mtext></div>
+            </div>
+            <label class="field" style="margin-top:10px">
+              <span>再输一次</span>
+              <input class="code" type="password" data-master2 autocomplete="new-password" spellcheck="false">
+            </label>
+            <label class="field" style="margin-top:10px">
+              <span>提示语（可选，明文展示，别写主密码本身）</span>
+              <input class="code" data-hint placeholder="例如：常用那句话的首字母">
+            </label>
+            <div class="row">
+              <label class="check"><input type="checkbox" data-fast> 使用较快派生参数（低端设备提速约 4 倍）</label>
+            </div>
+            <div class="row"><button class="btn primary" data-act="create">创建密码库</button></div>
+            <div class="status" data-status></div>
+            <p class="hint">
+              🔐 加密方式：PBKDF2-SHA256（${VAULT_ITERATIONS.toLocaleString()} 次）派生密钥 + AES-GCM-256 加密。
+              主密码<strong>不会被保存</strong>，忘记了就无法恢复，请务必记牢或写进你信任的密码管理器。
+            </p>
+          </div>`;
+
+        const m1 = $('[data-master]', paneVault);
+        const m2 = $('[data-master2]', paneVault);
+        const hintInput = $('[data-hint]', paneVault);
+        const status = $('[data-status]', paneVault);
+        const mBox = $('[data-mstrength]', paneVault);
+        const mBars = $('[data-mbars]', paneVault);
+        const mText = $('[data-mtext]', paneVault);
+
+        m1.addEventListener('input', () => {
+          const s = estimateStrength(m1.value);
+          mBox.hidden = !m1.value;
+          $$('i', mBars).forEach((bar, i) => { bar.className = i < Math.max(1, s.score + 1) ? `on s${s.score}` : ''; });
+          mText.textContent = `${s.label} · 约 ${s.bits} bit 熵`;
+        });
+
+        $('[data-act="create"]', paneVault).addEventListener('click', async () => {
+          const pw = m1.value;
+          const s = estimateStrength(pw);
+          if (pw.length < 8) return (status.textContent = '主密码至少 8 位', status.className = 'status err');
+          if (s.bits < 40) return (status.textContent = `主密码太弱（${s.bits} bit），建议 50 bit 以上`, status.className = 'status err');
+          if (pw !== m2.value) return (status.textContent = '两次输入不一致', status.className = 'status err');
+
+          status.textContent = '正在加密创建…';
+          status.className = 'status';
+          try {
+            await createVault(pw, hintInput.value.trim(),
+              $('[data-fast]', paneVault).checked ? 100000 : VAULT_ITERATIONS);
+            toast('密码库已创建', 'ok');
+            renderVault();
+          } catch (err) {
+            status.textContent = `创建失败：${err.message}`;
+            status.className = 'status err';
+          }
+        });
+      }
+
+      /* ---- 解锁 ---- */
+
+      function renderUnlock() {
+        const hint = state.meta?.hint;
+        paneVault.innerHTML = `
+          <div class="panel">
+            <div class="panel-head"><h2>解锁密码库</h2><p>需要主密码才能解密内容</p></div>
+            ${hint ? `<p class="hint" style="margin-top:0">💡 提示：${escapeHTML(hint)}</p>` : ''}
+            <label class="field">
+              <span>主密码</span>
+              <input class="code" type="password" data-master autocomplete="current-password" spellcheck="false">
+            </label>
+            <div class="row"><button class="btn primary" data-act="unlock">解锁</button></div>
+            <div class="status" data-status></div>
+            <p class="hint">连续输错不会锁定账号，但每次尝试都需要完整跑一遍密钥派生（约 0.3~1 秒）。</p>
+          </div>`;
+
+        const input = $('[data-master]', paneVault);
+        const status = $('[data-status]', paneVault);
+
+        const doUnlock = async () => {
+          if (!input.value) return;
+          status.textContent = '正在解密…';
+          status.className = 'status';
+          try {
+            await unlockVault(input.value);
+            status.textContent = '';
+            renderVault();
+          } catch {
+            status.textContent = '主密码错误';
+            status.className = 'status err';
+            input.select();
+          }
+        };
+
+        $('[data-act="unlock"]', paneVault).addEventListener('click', doUnlock);
+        input.addEventListener('keydown', e => { if (e.key === 'Enter') doUnlock(); });
+        input.focus();
+      }
+
+      /* ---- 条目列表 / 编辑 ---- */
+
+      function renderUnlocked() {
+        if (state.editing) return renderEditor();
+
+        const entries = state.vault.entries;
+        const q = state.query.trim().toLowerCase();
+        const list = (q
+          ? entries.filter(en => [en.title, en.username, en.url, en.note]
+              .some(v => (v || '').toLowerCase().includes(q)))
+          : entries
+        ).slice().sort((a, b) => (b.updated || 0) - (a.updated || 0));
+
+        paneVault.innerHTML = `
+          <div data-vroot>
+          <div class="panel">
+            <div class="row" style="margin-top:0">
+              <input class="code" data-search placeholder="搜索标题 / 用户名 / 网址" value="${escapeHTML(state.query)}" style="flex:1;min-width:160px">
+              <button class="btn primary" data-act="new">新建</button>
+              <button class="btn ghost" data-act="lock">锁定</button>
+            </div>
+            <div class="row" style="margin:6px 0 0">
+              <label class="check">自动锁定
+                <select class="code" data-autolock style="padding:4px 8px">
+                  <option value="60000">1 分钟</option>
+                  <option value="300000" selected>5 分钟</option>
+                  <option value="900000">15 分钟</option>
+                  <option value="0">不自动锁定</option>
+                </select>
+              </label>
+              <span style="flex:1"></span>
+              <button class="btn ghost sm" data-act="export">导出加密备份</button>
+              <button class="btn ghost sm" data-act="import">导入备份</button>
+            </div>
+            <div data-import-box></div>
+          </div>
+
+          ${list.length ? `<div class="panel" style="padding:8px">
+            <div class="entry-list">
+              ${list.map(en => renderEntryRow(en)).join('')}
+            </div>
+          </div>` : `<div class="panel"><p class="hint" style="margin:0">
+            ${entries.length ? '没有匹配的条目' : '密码库还是空的，点「新建」或回「生成器」生成一个密码再存进来'}
+          </p></div>`}
+          </div>`;
+
+        const search = $('[data-search]', paneVault);
+        search.addEventListener('input', debounce(() => {
+          state.query = search.value;
+          renderVault();
+          const again = $('[data-search]', paneVault);
+          again.focus();
+          again.setSelectionRange(again.value.length, again.value.length);
+        }, 180));
+
+        $('[data-autolock]', paneVault).addEventListener('change', e => {
+          state.autoLockMs = Number(e.target.value);
+          resetIdle();
+          toast(state.autoLockMs ? '已设置自动锁定' : '已关闭自动锁定', 'ok');
+        });
+
+        // 监听挂在每次重建的 data-vroot 上，避免在 paneVault 上无限累积
+        $('[data-vroot]', paneVault).addEventListener('click', handleVaultClick);
+      }
+
+      function renderEntryRow(en) {
+        const shown = state.revealed.has(en.id);
+        const s = strengthLabel(en.password);
+        return `
+          <div class="entry" data-id="${escapeHTML(en.id)}">
+            <div class="entry-main">
+              <div class="entry-title">${escapeHTML(en.title || '(未命名)')}</div>
+              <div class="entry-sub">
+                ${en.username ? `<span>${escapeHTML(en.username)}</span>` : ''}
+                <code class="entry-pw">${shown ? escapeHTML(en.password) : '••••••••'}</code>
+                <span class="badge ${s.cls}">${s.text}</span>
+              </div>
+            </div>
+            <div class="entry-actions">
+              <button class="btn ghost sm" data-entry-act="reveal" title="显示/隐藏">${shown ? '隐藏' : '显示'}</button>
+              <button class="btn ghost sm" data-entry-act="copy-pw">复制密码</button>
+              ${en.username ? '<button class="btn ghost sm" data-entry-act="copy-user">复制账号</button>' : ''}
+              <button class="btn ghost sm" data-entry-act="edit">编辑</button>
+              <button class="btn ghost sm" data-entry-act="delete">删除</button>
+            </div>
+          </div>`;
+      }
+
+      function renderEditor() {
+        const en = state.editing;
+        const isNew = !en.id;
+        paneVault.innerHTML = `
+          <div data-vroot>
+          <div class="panel">
+            <div class="panel-head"><h2>${isNew ? '新建条目' : '编辑条目'}</h2><p>保存后立即加密写入本机</p></div>
+            <div class="grid-2">
+              <label class="field">
+                <span>标题</span>
+                <input class="code" data-f="title" value="${escapeHTML(en.title || '')}" placeholder="例如：GitHub">
+              </label>
+              <label class="field">
+                <span>用户名 / 邮箱</span>
+                <input class="code" data-f="username" value="${escapeHTML(en.username || '')}" placeholder="me@example.com" autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+            <label class="field" style="margin-top:12px">
+              <span>密码</span>
+              <input class="code" type="text" data-f="password" value="${escapeHTML(en.password || '')}" autocomplete="off" spellcheck="false">
+            </label>
+            <div class="strength" data-estrength hidden>
+              <div class="strength-bars" data-ebars><i></i><i></i><i></i><i></i></div>
+              <div class="strength-text" data-etext></div>
+            </div>
+            <div class="row">
+              <button class="btn ghost sm" data-act="gen-here">生成一个强密码</button>
+              <button class="btn ghost sm" data-act="copy-edit-pw">复制</button>
+            </div>
+            <div class="grid-2" style="margin-top:4px">
+              <label class="field">
+                <span>网址</span>
+                <input class="code" data-f="url" value="${escapeHTML(en.url || '')}" placeholder="https://github.com" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="field">
+                <span>备注</span>
+                <input class="code" data-f="note" value="${escapeHTML(en.note || '')}" placeholder="可选">
+              </label>
+            </div>
+            <div class="row">
+              <button class="btn primary" data-act="save-entry">保存</button>
+              <button class="btn ghost" data-act="cancel-edit">取消</button>
+            </div>
+            <div class="status" data-status></div>
+          </div>
+          </div>`;
+
+        const field = name => $(`[data-f="${name}"]`, paneVault);
+        const pwField = field('password');
+        const eBox = $('[data-estrength]', paneVault);
+        const eBars = $('[data-ebars]', paneVault);
+        const eText = $('[data-etext]', paneVault);
+
+        const paintStrength = () => {
+          const s = estimateStrength(pwField.value);
+          eBox.hidden = !pwField.value;
+          $$('i', eBars).forEach((bar, i) => { bar.className = i < Math.max(1, s.score + 1) ? `on s${s.score}` : ''; });
+          eText.textContent = `${s.label} · 约 ${s.bits} bit 熵`;
+        };
+        pwField.addEventListener('input', paintStrength);
+        paintStrength();
+
+        const status = $('[data-status]', paneVault);
+
+        const saveEntry = async () => {
+          const title = field('title').value.trim();
+          const password = field('password').value;
+          if (!title) return (status.textContent = '标题不能为空', status.className = 'status err');
+          if (!password) return (status.textContent = '密码不能为空', status.className = 'status err');
+
+          const entry = {
+            id: en.id || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
+            title,
+            username: field('username').value.trim(),
+            password,
+            url: field('url').value.trim(),
+            note: field('note').value.trim(),
+            updated: Date.now(),
+          };
+
+          const idx = state.vault.entries.findIndex(x => x.id === entry.id);
+          if (idx >= 0) state.vault.entries[idx] = entry;
+          else state.vault.entries.push(entry);
+
+          status.textContent = '正在加密保存…';
+          status.className = 'status';
+          try {
+            await persist();
+            state.editing = null;
+            resetIdle();
+            renderVault();
+            toast('已保存', 'ok');
+          } catch (err) {
+            status.textContent = `保存失败：${err.message}`;
+            status.className = 'status err';
+          }
+        };
+
+        $('[data-vroot]', paneVault).addEventListener('click', e => {
+          const act = e.target.closest('[data-act]')?.dataset.act;
+          if (act === 'save-entry') saveEntry();
+          else if (act === 'cancel-edit') { state.editing = null; renderVault(); }
+          else if (act === 'gen-here') {
+            pwField.value = generateChars({ length: 20, lower: true, upper: true, digits: true, symbols: true, requireEach: true });
+            paintStrength();
+          }
+          else if (act === 'copy-edit-pw') copySecret(pwField.value);
+        });
+
+        field('title').focus();
+      }
+
+      function handleVaultClick(e) {
+        const act = e.target.closest('[data-act]')?.dataset.act;
+        if (act === 'new') {
+          state.editing = { id: '', title: '', username: '', password: '', url: '', note: '' };
+          renderVault();
+          return;
+        }
+        if (act === 'lock') { lockVault(); toast('已锁定', 'ok'); return; }
+        if (act === 'export') { exportBackup(); return; }
+        if (act === 'import') { openImport(); return; }
+
+        const entryAct = e.target.closest('[data-entry-act]')?.dataset.entryAct;
+        if (!entryAct) return;
+        const row = e.target.closest('[data-id]');
+        const entry = state.vault.entries.find(x => x.id === row.dataset.id);
+        if (!entry) return;
+
+        if (entryAct === 'reveal') {
+          if (state.revealed.has(entry.id)) state.revealed.delete(entry.id);
+          else state.revealed.add(entry.id);
+          renderVault();
+        }
+        if (entryAct === 'copy-pw') copySecret(entry.password);
+        if (entryAct === 'copy-user') copySecret(entry.username, '账号');
+        if (entryAct === 'edit') { state.editing = { ...entry }; renderVault(); }
+        if (entryAct === 'delete') {
+          if (!confirm(`删除「${entry.title}」？此操作不可撤销。`)) return;
+          state.vault.entries = state.vault.entries.filter(x => x.id !== entry.id);
+          persist().then(() => { renderVault(); toast('已删除', 'ok'); });
+        }
+      }
+
+      /* ---- 备份导出 / 导入 ---- */
+
+      function exportBackup() {
+        const meta = state.meta;
+        if (!meta) return;
+        const payload = JSON.stringify({
+          app: 'devkit', kind: 'password-vault', version: 1,
+          salt: meta.salt, iter: meta.iter, iv: meta.iv, ct: meta.ct,
+          exportedAt: new Date().toISOString(),
+        }, null, 2);
+
+        const blob = new Blob([payload], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `devkit-vault-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast('已导出加密备份（仍需主密码才能解开）', 'ok');
+      }
+
+      function openImport() {
+        const box = $('[data-import-box]', paneVault);
+        if (!box) return;
+        box.innerHTML = `
+          <div class="import-box">
+            <input type="file" accept="application/json,.json" data-import-file hidden>
+            <div class="row" style="margin:10px 0 0">
+              <button class="btn sm" data-act="pick-file">选择备份文件</button>
+              <span class="hint" style="margin:0" data-import-name>未选择文件</span>
+            </div>
+            <div class="row" data-import-pw hidden>
+              <input class="code" type="password" data-import-master placeholder="该备份的主密码" autocomplete="off" style="flex:1;min-width:160px">
+              <button class="btn primary sm" data-act="do-import">解密并合并</button>
+            </div>
+          </div>`;
+
+        const fileInput = $('[data-import-file]', box);
+        const nameEl = $('[data-import-name]', box);
+        const pwRow = $('[data-import-pw]', box);
+
+        box.addEventListener('click', async e => {
+          const act = e.target.closest('[data-act]')?.dataset.act;
+          if (act === 'pick-file') fileInput.click();
+          if (act === 'do-import') {
+            if (!state.pendingImport) return;
+            const master = $('[data-import-master]', box).value;
+            if (!master) return toast('请输入该备份的主密码', 'err');
+            try {
+              const f = state.pendingImport;
+              const key = await deriveVaultKey(master, b64ToBytes(f.salt), f.iter || VAULT_ITERATIONS);
+              const json = await decryptVault(key, f.iv, f.ct);
+              const data = JSON.parse(json);
+              const incoming = Array.isArray(data.entries) ? data.entries : [];
+
+              let added = 0, updated = 0;
+              incoming.forEach(en => {
+                const idx = state.vault.entries.findIndex(x => x.id === en.id);
+                if (idx >= 0) { state.vault.entries[idx] = en; updated++; }
+                else { state.vault.entries.push(en); added++; }
+              });
+              await persist();
+              state.pendingImport = null;
+              renderVault();
+              toast(`导入完成：新增 ${added} 条，覆盖 ${updated} 条`, 'ok');
+            } catch {
+              toast('解密失败：主密码不对或文件已损坏', 'err');
+            }
+          }
+        });
+
+        fileInput.addEventListener('change', async () => {
+          const file = fileInput.files?.[0];
+          if (!file) return;
+          nameEl.textContent = file.name;
+          try {
+            const parsed = JSON.parse(await file.text());
+            if (parsed.kind !== 'password-vault' || !parsed.salt || !parsed.iv || !parsed.ct) {
+              throw new Error('不是 DevKit 密码库备份');
+            }
+            state.pendingImport = parsed;
+            pwRow.hidden = false;
+            $('[data-import-master]', box).focus();
+          } catch (err) {
+            state.pendingImport = null;
+            pwRow.hidden = true;
+            toast(err.message, 'err');
+          }
+        });
+      }
+
+      /* ---------- 启动 ---------- */
+
+      updateBadge();
+      generate();
+
+      return () => {
+        clearTimeout(state.idleTimer);
+        state.key = null;
+        state.vault = null;
+      };
+    },
+  };
+
+  /* ============================================================
    * 关于 / 设置
    * ============================================================ */
 
@@ -1338,7 +2259,7 @@
           else toast('请用浏览器菜单「安装应用」', '');
         }
         if (act === 'wipe') {
-          if (confirm('确定清除 DevKit 的所有本地数据？此操作不可撤销。')) {
+          if (confirm('确定清除 DevKit 的所有本地数据？\n\n这会同时删除加密密码库，且无法恢复（没有主密码备份就永久丢失）。')) {
             store.clearAll();
             toast('已清除，正在重载…', 'ok');
             setTimeout(() => location.reload(), 600);
@@ -1356,7 +2277,7 @@
 
   const TOOLS = [
     jsonTool, b64Tool, urlTool, timeTool, uuidTool, hashTool,
-    colorTool, regexTool, textTool, jwtTool, radixTool, aboutTool,
+    colorTool, regexTool, textTool, jwtTool, radixTool, passwordTool, aboutTool,
   ];
 
   /* ============================================================

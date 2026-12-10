@@ -452,6 +452,150 @@ mark.hl {
   border: 1px solid var(--border);
 }
 
+/* ---------- 标签页 ---------- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  width: fit-content;
+}
+
+.tab {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  padding: 6px 16px;
+  color: var(--text-dim);
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background .12s, color .12s;
+}
+
+.tab:hover { color: var(--text); }
+.tab.active { color: #fff; background: var(--accent-solid); }
+.tab-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+/* ---------- 密码输出 ---------- */
+
+.pw-out {
+  font-family: var(--mono);
+  font-size: 19px;
+  line-height: 1.5;
+  letter-spacing: .4px;
+  padding: 18px 16px;
+  text-align: center;
+  word-break: break-all;
+  color: var(--text-dim);
+  background: var(--bg);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  user-select: all;
+  -webkit-user-select: all;
+}
+.pw-out.filled {
+  color: var(--text);
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent-2) 40%, transparent);
+}
+
+/* ---------- 强度条 ---------- */
+
+.strength { margin: 10px 0 2px; }
+.strength-bars { display: flex; gap: 4px; }
+.strength-bars i {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  transition: background .2s;
+}
+.strength-bars i.on.s0 { background: #ef4444; }
+.strength-bars i.on.s1 { background: #f97316; }
+.strength-bars i.on.s2 { background: #eab308; }
+.strength-bars i.on.s3 { background: #22c55e; }
+.strength-bars i.on.s4 { background: #10b981; }
+.strength-text { margin-top: 5px; font-size: 12px; color: var(--text-dim); }
+
+.badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+.badge.s0, .badge.s1 { color: #ef4444; border-color: color-mix(in srgb, #ef4444 40%, transparent); }
+.badge.s2 { color: #d19a0a; border-color: color-mix(in srgb, #eab308 45%, transparent); }
+.badge.s3, .badge.s4 { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 40%, transparent); }
+
+/* ---------- 密码库条目 ---------- */
+
+.entry-list { display: flex; flex-direction: column; }
+
+.entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+}
+.entry + .entry { border-top: 1px solid var(--border); }
+.entry:hover { background: var(--surface-2); }
+
+.entry-main { flex: 1 1 220px; min-width: 0; }
+.entry-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entry-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.entry-pw {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  word-break: break-all;
+}
+.entry-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.import-box { border-top: 1px solid var(--border); margin-top: 10px; }
+
+input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent-solid);
+ }
+
+input[type="radio"] { accent-color: var(--accent-solid); width: 15px; height: 15px; }
+
 /* ---------- 链接 ---------- */
 
 a {

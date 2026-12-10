@@ -4,7 +4,7 @@
  * 更新策略：不自动 skipWaiting，由页面提示用户后 postMessage 切换。
  */
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = `devkit-${VERSION}`;
 
 const PRECACHE = [
