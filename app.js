@@ -2285,26 +2285,63 @@
    * ============================================================ */
 
   const view = $('#view');
-  const nav = $('#nav');
+  const grid = $('#grid');
   const searchInput = $('#search');
+  const drawer = $('#drawer');
+  const menuBtn = $('#menu-btn');
+  const toolNameEl = $('#tool-name');
+  const toolGlyphEl = $('#tool-glyph');
 
   let currentTool = null;
   let cleanup = null;
 
   const visibleTools = () => TOOLS.filter(t => !t.hiddenInNav);
 
-  function renderNav(keyword = '') {
+  /* ---------- 抽屉 ---------- */
+
+  function openDrawer() {
+    drawer.hidden = false;
+    document.body.classList.add('drawer-open');
+    menuBtn.setAttribute('aria-expanded', 'true');
+    renderGrid(searchInput.value);
+    requestAnimationFrame(() => {
+      searchInput.focus();
+      searchInput.select();
+    });
+  }
+
+  function closeDrawer() {
+    drawer.hidden = true;
+    document.body.classList.remove('drawer-open');
+    menuBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  menuBtn.addEventListener('click', () => {
+    if (drawer.hidden) openDrawer();
+    else closeDrawer();
+  });
+
+  drawer.addEventListener('click', e => {
+    if (e.target.closest('[data-close]')) closeDrawer();
+  });
+
+  /* ---------- 工具网格 ---------- */
+
+  function renderGrid(keyword = '') {
     const kw = keyword.trim().toLowerCase();
     const list = visibleTools().filter(t =>
       !kw || t.name.toLowerCase().includes(kw) || t.sub.toLowerCase().includes(kw) || t.id.includes(kw));
 
-    nav.innerHTML = list.length
+    grid.innerHTML = list.length
       ? list.map(t => `
-        <button class="nav-item ${currentTool?.id === t.id ? 'active' : ''}" data-tool="${t.id}">
-          <span class="nav-glyph">${escapeHTML(t.glyph)}</span>
-          <span>${escapeHTML(t.name)}</span>
+        <button class="tool-card ${currentTool?.id === t.id ? 'active' : ''}" data-tool="${t.id}">
+          <span class="tool-card-glyph">${escapeHTML(t.glyph)}</span>
+          <span class="tool-card-body">
+            <b>${escapeHTML(t.name)}</b>
+            <small>${escapeHTML(t.sub)}</small>
+          </span>
         </button>`).join('')
-      : '<p class="nav-empty">没有匹配的工具</p>';
+      : '<p class="grid-empty">没有匹配的工具</p>';
   }
 
   function openTool(id, { remember = true } = {}) {
@@ -2314,8 +2351,8 @@
 
     currentTool = tool;
     view.innerHTML = '';
-    view.scrollTop = 0;
     $('#main').scrollTop = 0;
+    window.scrollTo(0, 0);
 
     const host = document.createElement('div');
     view.appendChild(host);
@@ -2328,14 +2365,15 @@
       console.error(err);
     }
 
-    renderNav(searchInput.value);
-    if (remember) store.set(LS.tool, tool.id);
+    // 顶栏是唯一的标题来源，去掉页面里重复的 h1
+    host.querySelector('.page-head h1')?.remove();
 
-    // 移动端横向导航：把当前工具滚到可见处
-    const activeChip = nav.querySelector('.nav-item.active');
-    if (activeChip && window.innerWidth <= 780) {
-      activeChip.scrollIntoView({ inline: 'center', block: 'nearest' });
-    }
+    toolNameEl.textContent = tool.name;
+    toolGlyphEl.textContent = tool.glyph;
+    document.title = `${tool.name} · DevKit`;
+
+    renderGrid(searchInput.value);
+    if (remember) store.set(LS.tool, tool.id);
 
     const url = new URL(location.href);
     if (tool.id === 'about') url.searchParams.delete('tool');
@@ -2343,32 +2381,38 @@
     history.replaceState(null, '', url);
   }
 
-  nav.addEventListener('click', e => {
+  grid.addEventListener('click', e => {
     const btn = e.target.closest('[data-tool]');
-    if (btn) openTool(btn.dataset.tool);
+    if (!btn) return;
+    openTool(btn.dataset.tool);
+    closeDrawer();
   });
 
-  searchInput.addEventListener('input', debounce(() => renderNav(searchInput.value), 120));
+  searchInput.addEventListener('input', debounce(() => renderGrid(searchInput.value), 120));
   searchInput.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
-      const first = nav.querySelector('[data-tool]');
-      if (first) { openTool(first.dataset.tool); searchInput.blur(); }
+      const first = grid.querySelector('[data-tool]');
+      if (first) { openTool(first.dataset.tool); closeDrawer(); }
     }
-    if (e.key === 'Escape') { searchInput.value = ''; renderNav(); searchInput.blur(); }
+    if (e.key === 'Escape') {
+      if (searchInput.value) { searchInput.value = ''; renderGrid(); }
+      else closeDrawer();
+    }
   });
 
   document.addEventListener('keydown', e => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      searchInput.focus();
-      searchInput.select();
+      openDrawer();
       return;
     }
-    if (e.key === '/' && !typing) {
+    if (e.key === '/' && !typing && drawer.hidden) {
       e.preventDefault();
-      searchInput.focus();
+      openDrawer();
+      return;
     }
+    if (e.key === 'Escape' && !drawer.hidden) closeDrawer();
   });
 
   /* 主题 */
@@ -2478,6 +2522,6 @@
     ? fromURL
     : store.get(LS.tool, 'json');
 
-  renderNav();
+  renderGrid();
   openTool(initial);
 })();
